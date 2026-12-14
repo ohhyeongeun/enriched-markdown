@@ -91,7 +91,8 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   // How Yoga last sized the input; see -maxContentHeight.
   CGFloat _measureMaxHeight;
   CGFloat _measuredHeight;
-  CGFloat _laidOutHeight; // NAN while the committed layout matches the last measure
+  CGFloat _laidOutHeight;    // NAN while the committed layout matches the last measure
+  CGFloat _tableLayoutWidth; // NAN unless every table is laid out for this width
 
   ENRMPlaceholderLabel *_placeholderLabel;
   NSString *_placeholderText;
@@ -186,6 +187,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
         .bold = YES, .italic = YES, .underline = YES, .strikethrough = YES, .spoiler = YES, .link = YES};
 
     _laidOutHeight = NAN;
+    _tableLayoutWidth = NAN;
     [self setupTextView];
     _layoutManager.blockquoteDrawer.style = _formatterStyle;
     _layoutManager.codeBlockDrawer.style = _formatterStyle;
@@ -409,7 +411,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
                                                                          attributes:_textView.typingAttributes]];
   }
 
-  if (_textView.textStorage.length > 0 && [_tableCoordinator rowCount] > 0) {
+  if (_textView.textStorage.length > 0 && maxWidth != _tableLayoutWidth && [_tableCoordinator rowCount] > 0) {
     NSTextStorage *tablesAtWidth = [[NSTextStorage alloc] initWithAttributedString:measuredText];
     [ENRMInputTableLayout applyToTextStorage:tablesAtWidth
                                  blockRanges:_blockStore.allRanges
@@ -627,7 +629,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
     return;
   }
 
-  if ([_tableCoordinator rowCount] > 0) {
+  if ([_tableCoordinator rowCount] > 0 && _tableLayoutWidth != [ENRMInputFormatter tableWidthForTextView:_textView]) {
     [self applyFormatting];
   }
 
@@ -1059,15 +1061,20 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
 - (void)applyFormattingScopedToRange:(NSRange)scope
 {
-  if (_editSession.shouldSuppressFormatting) {
-    return;
-  }
-  if (_editSession.isComposing) {
+  if (_editSession.shouldSuppressFormatting || _editSession.isComposing) {
+    _tableLayoutWidth = NAN;
     return;
   }
   [_editSession enterPhase:ENRMEditPhaseFormatting];
 
   NSRange savedSelection = _textView.selectedRange;
+
+  CGFloat tableWidth = [ENRMInputFormatter tableWidthForTextView:_textView];
+  if (scope.location == 0 && NSMaxRange(scope) >= ENRMGetPlainText(_textView).length) {
+    _tableLayoutWidth = tableWidth;
+  } else if (tableWidth != _tableLayoutWidth) {
+    _tableLayoutWidth = NAN;
+  }
 
   scope = [self scopeIncludingAdjacentCodeLines:scope];
   [self removeInlineStylesFromCodeLinesInRange:scope];
@@ -2331,6 +2338,9 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
 
 - (void)handleTextChanged
 {
+  if (_editSession.phase != ENRMEditPhaseProcessing || _editSession.isComposing) {
+    _tableLayoutWidth = NAN;
+  }
   if (_editSession.isComposing) {
     // Marked text is already in the view; hide the placeholder under it.
     [self updatePlaceholderVisibility];
@@ -2442,6 +2452,20 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
   _textView.typingAttributes = attrs;
 }
 
+- (void)forgetTableLayoutForEditAwayFromSelection:(NSRange)range
+{
+  NSString *text = ENRMGetPlainText(_textView);
+  NSRange selection = _preEditSelectedRange;
+  if (NSMaxRange(selection) > text.length || NSMaxRange(range) > text.length) {
+    _tableLayoutWidth = NAN;
+    return;
+  }
+  NSRange lines = [text paragraphRangeForRange:selection];
+  if (range.location < lines.location || NSMaxRange(range) > NSMaxRange(lines)) {
+    _tableLayoutWidth = NAN;
+  }
+}
+
 - (BOOL)handlesEditInRange:(NSRange)range replacementText:(NSString *)text
 {
   return [self handleTableKeyForReplacementRange:range replacementText:text] ||
@@ -2512,6 +2536,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
     return NO;
   }
   _preEditSelectedRange = _lastSelectedRange;
+  [self forgetTableLayoutForEditAwayFromSelection:range];
   [self capturePreEditBlockForRange:range];
   _preEditReplacedNewline = [self replacedRangeTouchesNewline:range];
   [_editSession enterPhase:ENRMEditPhaseProcessing];
@@ -2692,6 +2717,7 @@ static const NSTimeInterval kENRMAtomicSnapPollInterval = 0.1;
     return nil;
   }
   _preEditSelectedRange = _lastSelectedRange;
+  [self forgetTableLayoutForEditAwayFromSelection:range];
   // Capture the same pre-edit block state the iOS path does — otherwise these
   // ivars carry stale values from a previous edit into reconcileBlockContinuation.
   [self capturePreEditBlockForRange:range];
