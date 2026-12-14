@@ -44,7 +44,7 @@ struct WhitespaceStandIns {
 // `normalizeListMetadata`. False when the AST nests too deep. `standIns` are
 // the ones the parsed markdown holds, if any: a table cell is trimmed of them.
 bool parseResultFromAst(const Markdown::MarkdownASTNode &ast, ParseResult &result, const ParseOptions &options = {},
-                        const WhitespaceStandIns *standIns = nullptr);
+                        const std::optional<WhitespaceStandIns> &standIns = std::nullopt);
 // The first two private-use characters absent from the markdown, also as
 // numeric references. nullopt when none are free.
 std::optional<WhitespaceStandIns> chooseWhitespaceStandIns(std::u16string_view markdown);

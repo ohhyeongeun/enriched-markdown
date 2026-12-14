@@ -189,16 +189,19 @@ class InputFormatter(
         .flatMap { it.spanClasses() }
         .toSet()
 
-    val existingBlockSpans =
-      spannable
-        .getSpans(start, end, Any::class.java)
-        .filter { span -> span is MarkdownSpan && blockSpanClasses.any { it.isInstance(span) } }
+    val spansInScope = spannable.getSpans(start, end, Any::class.java)
+    val existingBlockSpans = spansInScope.filter { span -> span is MarkdownSpan && blockSpanClasses.any { it.isInstance(span) } }
     for (span in existingBlockSpans) {
       spannable.removeSpan(span)
     }
 
-    tableHandler.stampTables(spannable, blockRanges, start, end, currentStyle, textPaint ?: TextPaint(), contentWidth) { row ->
-      !keepsTableMeasurements && row.start <= end && row.end >= start
+    val tableSpanClasses = tableHandler.spanClasses()
+    val hasTables =
+      blockRanges.any { it.type == BlockType.TABLE_ROW } || spansInScope.any { span -> tableSpanClasses.any { it.isInstance(span) } }
+    if (hasTables) {
+      tableHandler.stampTables(spannable, blockRanges, start, end, currentStyle, textPaint ?: TextPaint(), contentWidth) { row ->
+        !keepsTableMeasurements && row.start <= end && row.end >= start
+      }
     }
 
     for ((index, range) in blockRanges.withIndex()) {

@@ -5,6 +5,7 @@ import {
   type BlockWriter,
 } from '../formatting/BlockStore';
 import { FormattingStore } from '../formatting/FormattingStore';
+import { MAX_TABLE_SIZE } from '../../../tableAlignment';
 import {
   parseToPlainTextAndRanges,
   type ParseResult,
@@ -92,8 +93,6 @@ import {
 // Natives use a private pasteboard type; on the web `text/markdown` is the
 // standard one, so other editors can read it too.
 const MARKDOWN_MIME_TYPE = 'text/markdown';
-
-const MAX_TABLE_SIZE = 64;
 
 // The table around a position: its row lines from the top, and the row and
 // cell holding the position. `alignments` has one character per column.
@@ -617,20 +616,11 @@ export class InputHost {
   }
 
   insertTableRow(): void {
-    this.command(() => {
-      const table = this.tableAt(this.selection.start);
-      if (table !== null) {
-        this.addTableRowBelow(table);
-      }
-    });
+    this.tableCommand((table) => this.addTableRowBelow(table));
   }
 
   insertTableColumn(): void {
-    this.command(() => {
-      const table = this.tableAt(this.selection.start);
-      if (table === null) {
-        return;
-      }
+    this.tableCommand((table) => {
       const column = table.cell.index;
       const first = table.rows[0]!.start;
       const edits: TextEdit[] = [];
@@ -660,30 +650,17 @@ export class InputHost {
   }
 
   removeTableRow(): void {
-    this.command(() => {
-      const table = this.tableAt(this.selection.start);
-      if (table === null) {
-        return;
-      }
+    this.tableCommand((table) => {
       if (table.rows.length === 1) {
         this.removeTable(table);
       } else {
-        this.removeTableRowAt(
-          table,
-          table.rowIndex,
-          table.rowIndex,
-          table.cell.index
-        );
+        this.removeTableRowAt(table, table.rowIndex, table.cell.index);
       }
     });
   }
 
   removeTableColumn(): void {
-    this.command(() => {
-      const table = this.tableAt(this.selection.start);
-      if (table === null) {
-        return;
-      }
+    this.tableCommand((table) => {
       if (table.columns === 1) {
         this.removeTable(table);
         return;
@@ -701,13 +678,7 @@ export class InputHost {
         const from =
           cells > 1 && column === cells - 1 ? cell.start - 1 : cell.start;
         const to = cells > 1 && column < cells - 1 ? cell.end + 1 : cell.end;
-        if (to > from) {
-          edits.push({
-            editStart: from,
-            deletedText: this.text.slice(from, to),
-            insertedText: '',
-          });
-        }
+        edits.push(...this.deletionOf(from, to));
       }
       const alignments =
         table.alignments.slice(0, column) + table.alignments.slice(column + 1);
@@ -720,11 +691,7 @@ export class InputHost {
   }
 
   setTableColumnAlignment(alignment: TableAlignment): void {
-    this.command(() => {
-      const table = this.tableAt(this.selection.start);
-      if (table === null) {
-        return;
-      }
+    this.tableCommand((table) => {
       const column = table.cell.index;
       const code = alignmentCode(alignment);
       if (table.alignments[column] === code) {
@@ -1142,7 +1109,8 @@ export class InputHost {
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
-      this.pendingImports > 0
+      this.pendingImports > 0 ||
+      !this.hasTableRows()
     ) {
       return;
     }
@@ -1170,7 +1138,11 @@ export class InputHost {
   // the key: WebKit raises no `beforeinput` for a deletion it would not
   // perform itself, and it performs none across cells.
   private handleDeleteKeyInTable(event: KeyboardEvent): void {
-    if (event.defaultPrevented || this.pendingImports > 0) {
+    if (
+      event.defaultPrevented ||
+      this.pendingImports > 0 ||
+      !this.hasTableRows()
+    ) {
       return;
     }
     this.settleNativeEdit();
@@ -1207,6 +1179,10 @@ export class InputHost {
       line.start === line.end &&
       this.blockStore.blockStartingAt(line.start) === null;
     return this.isTableRowAt(beside) && !isEmptyParagraph;
+  }
+
+  private hasTableRows(): boolean {
+    return this.blockStore.allRanges.some(isTableRow);
   }
 
   private isTableRowAt(position: number): boolean {
@@ -1929,6 +1905,15 @@ export class InputHost {
     );
   }
 
+  private tableCommand(run: (table: TableAtPosition) => void): void {
+    this.command(() => {
+      const table = this.tableAt(this.selection.start);
+      if (table !== null) {
+        run(table);
+      }
+    });
+  }
+
   private tableAt(position: number): TableAtPosition | null {
     const text = this.text;
     const line = lineAtPosition(position, text);
@@ -1977,16 +1962,12 @@ export class InputHost {
     if (table === null) {
       return;
     }
-    const { rows, rowIndex, cell } = table;
-    const row = rows[rowIndex]!;
     if (direction < 0) {
-      if (cell.index > 0) {
-        this.moveCaretTo(cell.start - 1);
-      } else if (rowIndex > 0) {
-        this.moveCaretTo(rows[rowIndex - 1]!.end);
-      }
+      this.stepBackInTable(table);
       return;
     }
+    const { rows, rowIndex, cell } = table;
+    const row = rows[rowIndex]!;
     if (
       endsOnEmptyRow &&
       rowIndex === rows.length - 1 &&
@@ -2013,42 +1994,42 @@ export class InputHost {
   private leaveCellBackward(table: TableAtPosition): void {
     const { rows, rowIndex, cell } = table;
     const row = rows[rowIndex]!;
-    if (cell.index > 0) {
-      this.moveCaretTo(cell.start - 1);
-    } else if (!isEmptyRow(this.text, row)) {
-      if (rowIndex > 0) {
-        this.moveCaretTo(rows[rowIndex - 1]!.end);
-      }
+    if (cell.index > 0 || !isEmptyRow(this.text, row)) {
+      this.stepBackInTable(table);
     } else if (rows.length === 1) {
       this.leaveEmptyRow(row);
     } else {
-      this.removeTableRowAt(
-        table,
-        rowIndex,
-        rowIndex - 1,
-        table.columns,
-        rowIndex === 0
-      );
+      this.removeTableRowAt(table, rowIndex - 1, table.columns, rowIndex === 0);
     }
   }
 
-  // The row becomes an empty paragraph.
-  private leaveEmptyRow(row: RangeBounds): void {
-    this.changeTable(
-      row.end > row.start
-        ? [
-            {
-              editStart: row.start,
-              deletedText: this.text.slice(row.start, row.end),
-              insertedText: '',
-            },
-          ]
-        : [],
-      (blocks) => {
-        blocks.removeBlock(row.start, row.start);
-        return row.start;
-      }
-    );
+  // To the end of the cell before, through the rows.
+  private stepBackInTable({ rows, rowIndex, cell }: TableAtPosition): void {
+    if (cell.index > 0) {
+      this.moveCaretTo(cell.start - 1);
+    } else if (rowIndex > 0) {
+      this.moveCaretTo(rows[rowIndex - 1]!.end);
+    }
+  }
+
+  // The lines of `range` become one empty paragraph.
+  private leaveEmptyRow({ start, end }: RangeBounds): void {
+    this.changeTable(this.deletionOf(start, end), (blocks) => {
+      blocks.removeBlock(start, start);
+      return start;
+    });
+  }
+
+  private deletionOf(from: number, to: number): TextEdit[] {
+    return to > from
+      ? [
+          {
+            editStart: from,
+            deletedText: this.text.slice(from, to),
+            insertedText: '',
+          },
+        ]
+      : [];
   }
 
   private addTableRowBelow(table: TableAtPosition): void {
@@ -2069,17 +2050,17 @@ export class InputHost {
     );
   }
 
-  // Leaves the caret at the end of cell `caretColumn` of the row that ends
-  // up at `caretRow`, or of that row's last cell when it has fewer. With
-  // `atRowStart` it goes to the start of that row instead.
+  // Removes the row of the caret. Leaves the caret at the end of cell
+  // `caretColumn` of the row that ends up at `caretRow`, or of that row's
+  // last cell when it has fewer. With `atRowStart` it goes to the start of
+  // that row instead.
   private removeTableRowAt(
     table: TableAtPosition,
-    rowIndex: number,
     caretRow: number,
     caretColumn: number,
     atRowStart = false
   ): void {
-    const row = table.rows[rowIndex]!;
+    const row = table.rows[table.rowIndex]!;
     const first = table.rows[0]!.start;
     const takesLineBreakAfter = row.end < this.text.length;
     const from = takesLineBreakAfter ? row.start : Math.max(row.start - 1, 0);
@@ -2094,60 +2075,35 @@ export class InputHost {
     const blockAbove =
       above === null ? null : this.blockStore.blockStartingAt(above.start);
     const kept = blockAbove === null ? null : { ...blockAbove };
-    this.changeTable(
-      to > from
-        ? [
-            {
-              editStart: from,
-              deletedText: this.text.slice(from, to),
-              insertedText: '',
-            },
-          ]
-        : [],
-      (blocks) => {
-        if (above !== null) {
-          if (kept === null) {
-            blocks.removeBlock(above.start, above.start);
-          } else {
-            blocks.setBlock(
-              kept.type,
-              kept.level,
-              above.start,
-              above.start,
-              blockWord(kept),
-              kept.checked
-            );
-          }
+    this.changeTable(this.deletionOf(from, to), (blocks) => {
+      if (above !== null) {
+        if (kept === null) {
+          blocks.removeBlock(above.start, above.start);
+        } else {
+          blocks.setBlock(
+            kept.type,
+            kept.level,
+            above.start,
+            above.start,
+            blockWord(kept),
+            kept.checked
+          );
         }
-        const rows =
-          this.tableAt(Math.min(first, this.text.length))?.rows ?? [];
-        const landing = rows[Math.min(Math.max(caretRow, 0), rows.length - 1)];
-        return atRowStart && landing !== undefined
-          ? landing.start
-          : this.caretInRow(landing, caretColumn, from);
       }
-    );
+      const rows = this.tableAt(Math.min(first, this.text.length))?.rows ?? [];
+      const landing = rows[Math.min(Math.max(caretRow, 0), rows.length - 1)];
+      return atRowStart && landing !== undefined
+        ? landing.start
+        : this.caretInRow(landing, caretColumn, from);
+    });
   }
 
   // Leaves one empty paragraph where the table was.
-  private removeTable(table: TableAtPosition): void {
-    const start = table.rows[0]!.start;
-    const end = table.rows[table.rows.length - 1]!.end;
-    this.changeTable(
-      end > start
-        ? [
-            {
-              editStart: start,
-              deletedText: this.text.slice(start, end),
-              insertedText: '',
-            },
-          ]
-        : [],
-      (blocks) => {
-        blocks.removeBlock(start, start);
-        return start;
-      }
-    );
+  private removeTable({ rows }: TableAtPosition): void {
+    this.leaveEmptyRow({
+      start: rows[0]!.start,
+      end: rows[rows.length - 1]!.end,
+    });
   }
 
   private writeAlignments(
@@ -2184,9 +2140,7 @@ export class InputHost {
     if (edits.length === 0) {
       this.recordFormatting();
     }
-    edits.forEach((edit, index) =>
-      this.applyModelEdit(edit, 'other', undefined, false, index > 0)
-    );
+    this.applyModelEdits(edits, 'other', false);
     this.session.scoped('processing', () => {
       let caret = 0;
       this.blockStore.edit(this.text, (blocks) => {
@@ -2224,7 +2178,7 @@ export class InputHost {
   // empties them without joining them, as one edit per cell, last one first.
   private editsKeepingCells(edit: TextEdit): TextEdit[] {
     const { editStart, deletedText } = edit;
-    if (!isTableRow(this.blockStore.blockAt(editStart, this.text))) {
+    if (!this.isTableRowAt(editStart)) {
       return [edit];
     }
     const insertedText = withoutCellBreaks(edit.insertedText);
@@ -2435,7 +2389,7 @@ export class InputHost {
       return;
     }
     const atLineStart = start === 0 || this.text.charCodeAt(start - 1) === 10;
-    const intoCell = isTableRow(this.blockStore.blockAt(start, this.text));
+    const intoCell = this.isTableRowAt(start);
     const edits = this.editsKeepingCells({
       editStart: start,
       deletedText: this.text.slice(start, end),
@@ -2445,9 +2399,7 @@ export class InputHost {
       this.moveCaretTo(start);
       return;
     }
-    edits.forEach((edit, index) =>
-      this.applyModelEdit(edit, 'other', undefined, false, index > 0)
-    );
+    this.applyModelEdits(edits, 'other', false);
     this.session.scoped('processing', () => {
       for (const range of formattingRanges) {
         this.formattingStore.addRange({
@@ -2677,15 +2629,7 @@ export class InputHost {
       this.moveCaretTo(edit.editStart);
       return;
     }
-    edits.forEach((part, index) =>
-      this.applyModelEdit(
-        part,
-        kind,
-        index === edits.length - 1 ? caret : undefined,
-        true,
-        index > 0
-      )
-    );
+    this.applyModelEdits(edits, kind, true, caret);
     if (render) {
       this.renderEdit();
     } else {
@@ -2700,6 +2644,25 @@ export class InputHost {
     this.render();
     this.scrollCaretIntoView();
     this.emitTextEdited();
+  }
+
+  // The edits as one undo step, each against the text the one before it
+  // left. `caret` is where the last one lands.
+  private applyModelEdits(
+    edits: readonly TextEdit[],
+    kind: EditKind,
+    withPendingStyles: boolean,
+    caret?: number
+  ): void {
+    edits.forEach((edit, index) =>
+      this.applyModelEdit(
+        edit,
+        kind,
+        index === edits.length - 1 ? caret : undefined,
+        withPendingStyles,
+        index > 0
+      )
+    );
   }
 
   // Text, stores and caret only; no DOM, no events. The one place text

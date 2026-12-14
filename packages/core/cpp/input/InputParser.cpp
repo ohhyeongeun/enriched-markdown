@@ -121,7 +121,7 @@ struct WalkState {
   size_t lastTableEnd = std::u16string::npos;
   bool tooDeep = false;
   bool images = false;
-  WhitespaceStandIns standIns = {0, 0};
+  std::optional<WhitespaceStandIns> standIns;
 };
 
 void append(WalkState &state, std::u16string_view chunk) {
@@ -213,7 +213,7 @@ char16_t alignmentOf(const MarkdownASTNode &cell) {
 // What md4c drops around a cell, and what stands in for it.
 bool isCellEdgeBlank(char16_t c, const WalkState &state) {
   return c == u' ' || c == u'\t' || c == u'\v' || c == u'\f' ||
-         (c != 0 && (c == state.standIns.tab || c == state.standIns.space));
+         (state.standIns && (c == state.standIns->tab || c == state.standIns->space));
 }
 
 // md4c keeps the whitespace at a cell's edge when a span holds it, and the next
@@ -713,12 +713,10 @@ bool continuesFence(std::u16string &text, size_t lineStart, size_t lineEnd, Open
 } // namespace
 
 bool parseResultFromAst(const MarkdownASTNode &ast, ParseResult &result, const ParseOptions &options,
-                        const WhitespaceStandIns *standIns) {
+                        const std::optional<WhitespaceStandIns> &standIns) {
   WalkState state;
   state.images = options.images;
-  if (standIns != nullptr) {
-    state.standIns = *standIns;
-  }
+  state.standIns = standIns;
   walkNode(ast, state, 0, false, 0);
   if (state.tooDeep) {
     return false;
@@ -868,7 +866,7 @@ ParseResult parse(std::u16string_view markdown, const ParseOptions &options) {
     Markdown::MD4CParser parser;
     const std::shared_ptr<MarkdownASTNode> ast = parser.parse(
         Markdown::toUtf8(standIns ? protectLeadingWhitespace(markdown, *standIns) : std::u16string(markdown)), flags);
-    if (ast && parseResultFromAst(*ast, result, options, standIns ? &*standIns : nullptr)) {
+    if (ast && parseResultFromAst(*ast, result, options, standIns)) {
       if (standIns) {
         restoreLeadingWhitespace(result.plainText, *standIns);
         // A link destination or an image's alt text can sit on an indented line.
