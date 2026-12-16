@@ -38,6 +38,8 @@ std::vector<BlockRange> normalizeBlockRanges(std::u16string_view text, const std
 struct WhitespaceStandIns {
   char16_t tab = 0xE000;
   char16_t space = 0xE001;
+  // Keeps a line from being read as a table's delimiter row; dropped on import.
+  char16_t guard = 0xE002;
 };
 
 // Walks md4c's AST into `result`, leaving list metadata to
@@ -45,7 +47,7 @@ struct WhitespaceStandIns {
 // the ones the parsed markdown holds, if any: a table cell is trimmed of them.
 bool parseResultFromAst(const Markdown::MarkdownASTNode &ast, ParseResult &result, const ParseOptions &options = {},
                         const std::optional<WhitespaceStandIns> &standIns = std::nullopt);
-// The first two private-use characters absent from the markdown, also as
+// The first three private-use characters absent from the markdown, also as
 // numeric references. nullopt when none are free.
 std::optional<WhitespaceStandIns> chooseWhitespaceStandIns(std::u16string_view markdown);
 std::u16string protectLeadingWhitespace(std::u16string_view markdown, WhitespaceStandIns standIns);

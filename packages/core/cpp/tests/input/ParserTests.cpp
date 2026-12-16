@@ -263,16 +263,18 @@ TEST_CASE("parse: escapes and entities decode to text") {
   CHECK(textOf("## Use \\#") == "Use #");
 }
 
-TEST_CASE("whitespace stand-ins: the first two private-use characters the markdown leaves free") {
+TEST_CASE("whitespace stand-ins: the first three private-use characters the markdown leaves free") {
   auto standIns = chooseWhitespaceStandIns(u"plain text");
   REQUIRE(standIns);
   CHECK(standIns->tab == 0xE000);
   CHECK(standIns->space == 0xE001);
+  CHECK(standIns->guard == 0xE002);
 
   standIns = chooseWhitespaceStandIns(u"a\uE000 b\uE002");
   REQUIRE(standIns);
   CHECK(standIns->tab == 0xE001);
   CHECK(standIns->space == 0xE003);
+  CHECK(standIns->guard == 0xE004);
 
   // A numeric reference decodes to its character, so it takes it too; a named
   // entity or a malformed reference does not.
@@ -289,10 +291,13 @@ TEST_CASE("whitespace stand-ins: the first two private-use characters the markdo
   everything.erase(5, 1);
   CHECK_FALSE(chooseWhitespaceStandIns(everything));
   everything.erase(7, 1);
+  CHECK_FALSE(chooseWhitespaceStandIns(everything));
+  everything.erase(9, 1);
   standIns = chooseWhitespaceStandIns(everything);
   REQUIRE(standIns);
   CHECK(standIns->tab == 0xE005);
   CHECK(standIns->space == 0xE008);
+  CHECK(standIns->guard == 0xE00B);
 }
 
 TEST_CASE("parse: with every private-use character taken, the markdown parses as given") {
@@ -514,6 +519,24 @@ TEST_CASE("parse: an indented table is still a table") {
 
 TEST_CASE("parse: a line right under a table is one more row") {
   CHECK(utf8(parseUtf8("| a | b |\n|-|-|\n  plain\n\nafter").plainText) == "a\tb\nplain\t\nafter");
+}
+
+TEST_CASE("parse: a header and a delimiter row with different cell counts are text") {
+  for (const char *markdown :
+       {"| a | b |\n|-|\n| 1 | 2 |", "a\n|-|-|\nb", "a | b\r\n|-|\r\nc", "- a | b\n  |-|", "| a \\| b |\n|-|-|"}) {
+    INFO(markdown);
+    const ParseResult result = parseUtf8(markdown);
+    CHECK(result.plainText.find(u'\t') == std::u16string::npos);
+    CHECK(result.plainText.find(u"|-|") != std::u16string::npos);
+  }
+  CHECK(textOf("| `a|b` | c |\n|-|-|") == "a|b\tc");
+  CHECK(textOf("a | b\n:-:|-\nc | d") == "a\tb\nc\td");
+}
+
+TEST_CASE("parse: a table ends where another block starts") {
+  CHECK(textOf("| a |\n|-|\n> q\n   x") == "a\nq\n   x");
+  CHECK(textOf("| a |\n|-|\n---\n   x") == "a\n\n   x");
+  CHECK(textOf("- | a |\n  |-|\n   x\n\n   y") == "a\nx\n   y");
 }
 
 TEST_CASE("parse: a table right under a paragraph is text") {
