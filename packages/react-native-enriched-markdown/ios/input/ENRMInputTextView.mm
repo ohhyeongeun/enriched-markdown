@@ -1,5 +1,6 @@
 #import "ENRMInputTextView.h"
 #import "ENRMInputLayoutManager.h"
+#import "ENRMInputTableLayout.h"
 #import "EnrichedMarkdownTextInput+Internal.h"
 #import "EnrichedMarkdownTextInput.h"
 #import "PasteboardUtils.h"
@@ -11,9 +12,70 @@ NSString *const kENRMMarkdownPasteboardType = @"com.swmansion.enriched-markdown.
 
 #if !TARGET_OS_OSX
 
+// A tap on blank text moves the caret to the next word, which is in another cell.
+@interface ENRMTableCellTokenizer : NSObject <UITextInputTokenizer>
+@property (nonatomic, weak) UITextView *textView;
+@property (nonatomic, strong) id<UITextInputTokenizer> textTokenizer;
+@end
+
+@implementation ENRMTableCellTokenizer
+
+- (BOOL)isPosition:(UITextPosition *)position
+        atBoundary:(UITextGranularity)granularity
+       inDirection:(UITextDirection)direction
+{
+  if (granularity == UITextGranularityWord) {
+    UITextView *textView = _textView;
+    NSInteger index = [textView offsetFromPosition:textView.beginningOfDocument toPosition:position];
+    if (ENRMIsTableCellBreakAtIndex(textView.textStorage, index) ||
+        ENRMIsTableCellBreakAtIndex(textView.textStorage, index - 1)) {
+      return YES;
+    }
+  }
+  return [_textTokenizer isPosition:position atBoundary:granularity inDirection:direction];
+}
+
+- (UITextRange *)rangeEnclosingPosition:(UITextPosition *)position
+                        withGranularity:(UITextGranularity)granularity
+                            inDirection:(UITextDirection)direction
+{
+  return [_textTokenizer rangeEnclosingPosition:position withGranularity:granularity inDirection:direction];
+}
+
+- (UITextPosition *)positionFromPosition:(UITextPosition *)position
+                              toBoundary:(UITextGranularity)granularity
+                             inDirection:(UITextDirection)direction
+{
+  return [_textTokenizer positionFromPosition:position toBoundary:granularity inDirection:direction];
+}
+
+- (BOOL)isPosition:(UITextPosition *)position
+    withinTextUnit:(UITextGranularity)granularity
+       inDirection:(UITextDirection)direction
+{
+  return [_textTokenizer isPosition:position withinTextUnit:granularity inDirection:direction];
+}
+
+@end
+
 @implementation ENRMInputTextView {
   CGFloat _lastLayoutWidth;
   CGSize _lastDrawnSize;
+  ENRMTableCellTokenizer *_tokenizer;
+}
+
+- (id<UITextInputTokenizer>)tokenizer
+{
+  id<UITextInputTokenizer> textTokenizer = super.tokenizer;
+  if (textTokenizer == nil) {
+    return nil;
+  }
+  if (_tokenizer == nil) {
+    _tokenizer = [[ENRMTableCellTokenizer alloc] init];
+    _tokenizer.textView = self;
+  }
+  _tokenizer.textTokenizer = textTokenizer;
+  return _tokenizer;
 }
 
 - (void)copy:(id)sender
@@ -153,6 +215,12 @@ NSString *const kENRMMarkdownPasteboardType = @"com.swmansion.enriched-markdown.
     return;
   }
   [super deleteBackward];
+}
+
+- (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange
+{
+  [self.markdownTextInput clearSelectedCellsForComposition];
+  [super setMarkedText:markedText selectedRange:selectedRange];
 }
 
 /// Hardware-keyboard Tab / Shift+Tab move between table cells, or indent and
@@ -295,6 +363,12 @@ NSString *const kENRMMarkdownPasteboardType = @"com.swmansion.enriched-markdown.
   if (![self.markdownTextInput moveInTableBackward:YES]) {
     [super insertBacktab:sender];
   }
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange
+{
+  [self.markdownTextInput clearSelectedCellsForComposition];
+  [super setMarkedText:string selectedRange:selectedRange replacementRange:replacementRange];
 }
 
 - (void)setTypingAttributes:(NSDictionary *)typingAttributes

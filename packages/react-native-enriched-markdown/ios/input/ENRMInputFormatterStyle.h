@@ -1,6 +1,7 @@
 #pragma once
 
 #import "ENRMUIKit.h"
+#import "ParagraphStyleUtils.h"
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -78,6 +79,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat tableCellPaddingVertical;
 
 @property (nonatomic, assign) CGFloat inlineImageSize;
+
+@property (nonatomic, assign) ENRMWritingDirectionMode writingDirectionMode;
+@property (nonatomic, assign) NSWritingDirection layoutDirection;
+@property (nonatomic, readonly) BOOL emptyLineIsRightToLeft;
 
 /// Per-level heading config, indexed by level 1-6. A nil/0 entry means the level
 /// uses a built-in default derived from the base font. Configured from the
