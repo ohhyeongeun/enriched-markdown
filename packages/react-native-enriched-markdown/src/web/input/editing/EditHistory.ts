@@ -55,9 +55,9 @@ interface HistoryEntry {
   after: PackedSnapshot | null;
   kind: EditKind;
   lastAt: number;
-  // Where the last edit left the caret; unused by a formatting change, which
-  // leaves the selection where it was.
-  caret: number;
+  // Where the step left the caret; null for a formatting change, which leaves
+  // the selection where it was.
+  caret: number | null;
 }
 
 export interface HistoryState {
@@ -243,7 +243,7 @@ export class EditHistory {
       after: null,
       kind: 'other',
       lastAt: this.now(),
-      caret: 0,
+      caret: null,
     };
     this.discardable = { entry, redo: this.redoStack };
     this.redoStack = [];
@@ -315,7 +315,7 @@ export class EditHistory {
 function selectionAfter(
   entry: HistoryEntry
 ): Pick<PackedSnapshot, 'selection' | 'backward'> {
-  if (entry.edits.length === 0) {
+  if (entry.caret === null) {
     return {
       selection: { ...entry.before.selection },
       backward: entry.before.backward,
